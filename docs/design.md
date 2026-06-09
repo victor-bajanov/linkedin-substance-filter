@@ -1,0 +1,197 @@
+# LinkedIn Substance Filter — Design
+
+*Status: draft for review — 2026-06-09*
+*Produced via an unattended brainstorming run; all major decision points are collated in the **Decisions for your review** section at the end. Defaults marked there are what this design assumes unless you override them.*
+
+## 1. Problem statement
+
+A growing share of LinkedIn comments are well-written but conceptually empty: a couple of fluent paragraphs that restate the post, affirm it, and add nothing. The underlying insight (Adam Green via Derek Thompson's *Plain English*) is that AI has severed the historical link between lexical variety and conceptual originality — text can *read* as polished and even "creative" while carrying no original idea. Style-based AI detectors therefore chase the wrong signal (em-dashes, "not X, but Y" parallelism). The durable signal is at the **idea level**: does this comment contribute anything beyond the post it sits under?
+
+This project is a browser extension that activates on LinkedIn, evaluates comments **for idea-level substance relative to their parent post**, and either visually marks or suppresses low-substance comments (user setting). It explicitly does **not** try to detect whether a comment was written by AI — a human-written "Great post! This really resonates…" is just as empty, and an AI-assisted comment with a genuine counterexample is fine.
+
+## 2. Goals and non-goals
+
+**Goals**
+
+- On the LinkedIn feed and post-detail pages, score each visible comment for *informational delta relative to the post* (and, where relevant, the comment thread).
+- Let the user choose between **mark** (badge + dim, still readable) and **suppress** (collapse behind a one-click reveal). Never hard-delete from the DOM.
+- Keep per-day LLM cost trivially small via batching, caching, and lazy evaluation (only comments actually scrolled into view).
+- Degrade gracefully: if the backend is down, rate-limited, or LinkedIn changes its DOM, the page behaves exactly as vanilla LinkedIn.
+
+**Non-goals (v1)**
+
+- Detecting AI authorship or writing style.
+- Scoring the *posts* themselves (v2 candidate).
+- Cross-comment homogenisation clustering ("80% of these comments express the same idea") — interesting and closest to Green's actual research, but it needs embeddings and per-post aggregation; deferred to v2 (Decision Q6).
+- Coverage beyond Chrome/Chromium and beyond feed + post pages (no Sales Navigator, articles, DMs, company pages).
+- Drafting assistance / checking the user's own comments before posting (v2 candidate, Decision Q9).
+
+## 3. Detection approach
+
+### Approaches considered
+
+**A. LLM judge with a contribution rubric (recommended for v1).** Send the post text plus a batch of comments to a cheap, fast model (Claude Haiku) with a rubric that classifies each comment's *relationship to the post*, not its prose quality. Simple, directly encodes the "idea delta" framing, easy to iterate on by editing one prompt. Cost is the main concern, handled by batching + caching.
+
+**B. Embedding similarity.** Embed post and comments; flag comments whose embedding is very close to the post (restatement) or to the centroid of other comments (homogenisation). Cheap and fast, and closest to Green's methodology — but cosine similarity conflates "on-topic and substantive" with "restates the post", so precision on the thing we care about is poor without a judge on top.
+
+**C. Hybrid.** Local heuristics (length, generic-phrase list) + embeddings as a cheap pre-filter, LLM only for borderline cases. The right end-state for cost at scale, but premature for a single-user tool; adds two systems to tune before we know the LLM rubric even works.
+
+**Chosen: A**, with C as the explicit cost-optimisation path if usage grows (the interfaces below are designed so a pre-filter can slot in front of the LLM call without changing anything else).
+
+### The rubric
+
+The model receives the post text (truncated to ~1,500 chars), the comment author's relationship context if cheaply available (e.g. "replying to another comment" vs top-level), and a batch of comments. For each comment it returns a category and a substance score 0–100:
+
+| Category | Description | Default treatment |
+|---|---|---|
+| `restatement` | Paraphrases or summarises the post; agreement dressed as analysis | flag |
+| `generic-praise` | "Great insights!", congratulations, emoji-padding | flag |
+| `engagement-bait` | Self-promotional, "commenting for reach", DM-me | flag |
+| `anecdote` | Adds a concrete personal experience or example | keep |
+| `extension` | Builds on the post with a new claim, mechanism, or implication | keep |
+| `dissent` | Disagrees or complicates with a reason | keep |
+| `question` | Asks something substantive the post didn't answer | keep |
+| `social` | Short genuine social content (congrats on a friend's promotion thread, condolences) | keep — see below |
+| `unscorable` | Too short / non-English / image-only / parsing failure | keep (fail open) |
+
+Two principles baked into the prompt:
+
+1. **Score the delta, not the prose.** A two-line blunt disagreement outranks four polished paragraphs of agreement. The prompt explicitly instructs the model to ignore fluency, vocabulary richness, and formatting — this is the core of the podcast thesis and the main way this differs from "AI detector" tools.
+2. **Context-sensitivity for social posts.** On a "I got promoted!" post, "Congratulations Sarah, well deserved!" is the *appropriate* contribution; flagging it would make the tool obnoxious. The rubric scores substance *relative to what the post invites*. Post type (idea/opinion post vs personal-news post) is classified in the same call.
+
+The numeric score lets the user set a strictness threshold; the category powers the badge label ("restates the post", "generic praise") so the user can see *why* something was flagged — important for trust and for tuning the prompt.
+
+## 4. Architecture
+
+```
+┌────────────────────────────── Chrome (MV3) ──────────────────────────────┐
+│  content script (linkedin.com)          service worker (background)      │
+│  ┌─────────────┐ ┌────────────┐         ┌──────────┐ ┌────────────────┐  │
+│  │ DOM adapter │→│ scheduler  │──msg──→ │ API      │→│ result cache   │  │
+│  │ (selectors, │ │ (visibility│ ←─msg── │ client   │ │ (chrome.storage│  │
+│  │  extraction)│ │  batching) │         │          │ │  .local, LRU)  │  │
+│  └─────────────┘ └────────────┘         └──────────┘ └────────────────┘  │
+│  ┌─────────────┐                                                         │
+│  │ renderer    │   options page: mode (mark/suppress), threshold,        │
+│  │ (badges,    │   category toggles, author allowlist, pause switch      │
+│  │  collapse)  │                                                         │
+│  └─────────────┘                                                         │
+└───────────────────────────────────┬───────────────────────────────────────┘
+                                    │ HTTPS, shared-secret header
+                          ┌─────────▼──────────┐
+                          │ Cloudflare Worker  │   (same stack as
+                          │  /v1/score (POST)  │    spotify-transcript-worker)
+                          │  prompt + rubric   │
+                          │  KV cache          │──→ Anthropic API (Haiku)
+                          │  rate limiting     │
+                          └────────────────────┘
+```
+
+### Components
+
+**DOM adapter** — the *only* module that knows LinkedIn's markup. Exposes `findPosts(root): PostHandle[]` and `PostHandle.comments(): CommentHandle[]` with stable extracted fields (`postText`, `commentText`, `authorName`, `isReply`, element refs). All selectors live in one versioned table so LinkedIn markup changes mean editing one file. A self-check on page load verifies a few sentinel selectors still match; if they don't, the extension logs once and goes dormant rather than mis-rendering (fail open).
+
+**Scheduler** — an `IntersectionObserver` + `MutationObserver` pipeline. Comments are queued only when they enter (or approach) the viewport, debounced ~700 ms, and grouped **per post** so one API call scores a post's whole visible comment batch. This is the main cost lever: one LLM call per post-with-comments actually read, not per comment.
+
+**Renderer** — applies results. *Mark* mode: dim the comment to ~55% opacity and add a small badge (`≈ restates post`); hovering/clicking the badge restores full opacity. *Suppress* mode: collapse to a one-line stub — `1 low-substance comment hidden — show` — mirroring LinkedIn's own "see more" affordance. All rendering is additive CSS classes; removing the extension's stylesheet restores vanilla LinkedIn exactly.
+
+**API client + cache (service worker)** — hashes `(postTextHash, commentTextHash, promptVersion)` and checks `chrome.storage.local` before calling the backend; entries expire after 14 days or by LRU at ~5 MB. Handles retry-with-backoff and a circuit breaker (after 3 consecutive backend failures, stop trying for 10 minutes — page stays vanilla).
+
+**Cloudflare Worker** — a single `POST /v1/score` endpoint: `{ post: string, comments: [{id, text, isReply}] }` → `{ results: [{id, category, score}] }`. Holds the Anthropic API key as a Worker secret, authenticates the extension with a static shared-secret header (sufficient for a personal tool — Decision Q2), has its own KV cache keyed identically to the client cache (so a fresh browser profile doesn't re-spend tokens), and enforces a daily request/token budget that returns `429` when exceeded. Lives in this repo next to `spotify-transcript-worker`, same wrangler/TypeScript conventions.
+
+### Data flow (happy path)
+
+1. User scrolls; a post's comments enter the viewport.
+2. Scheduler extracts post + visible comments via the DOM adapter, sends one message to the service worker.
+3. Service worker answers cached comments instantly; uncached ones go to the Worker in one request.
+4. Worker checks KV, calls Haiku for the remainder with the rubric prompt, returns categories + scores, populates KV.
+5. Renderer badges/collapses comments scoring below the user's threshold whose category is in the user's flag set; everything else is untouched.
+6. New comments appearing later (LinkedIn lazy-loads them) are caught by the MutationObserver and go through the same path.
+
+### Error handling
+
+| Failure | Behaviour |
+|---|---|
+| Backend unreachable / 5xx / 429 | Circuit breaker; comments render vanilla; small toolbar-icon state change, no in-page nagging |
+| LLM returns malformed output | Worker validates against schema; unparseable items return `unscorable`; client treats as keep |
+| LinkedIn DOM changed | Sentinel self-check fails → extension dormant for the session, one console warning |
+| Post text unavailable (e.g. shared-post wrapper) | Score comment standalone with a degraded rubric ("does this say anything concrete?") and lower confidence |
+| Daily budget exceeded | Worker 429 with `Retry-After: tomorrow`; client shows "paused (budget)" state on the icon |
+
+**Failure philosophy: always fail open.** A broken filter must never hide comments it didn't actually score.
+
+## 5. Privacy and ToS notes
+
+- Comment and post text (other people's public content) is sent to your Worker and on to the Anthropic API. Nothing is persisted beyond hashed-key caches of `(hash → category/score)`; raw text is never stored at rest. No author names are sent to the LLM (Decision Q7).
+- Reading the DOM of pages you're browsing is client-side and personal-use, but LinkedIn's User Agreement prohibits automated processing of profile/content data broadly, and LinkedIn does ban accounts for extension use (mostly automation/scraping tools). Risk for a passive, read-only, personal tool is low but nonzero. Mitigations: no automated actions ever (no likes/comments/follows), no bulk collection, throttled and lazy evaluation only of what you actually view. Flagged as Decision Q10 for your explicit acknowledgement.
+- If the extension is ever distributed beyond personal use, the Chrome Web Store "remote code / user data" policies and a privacy policy become relevant — out of scope for v1.
+
+## 6. Cost model (defaults)
+
+Assume a heavy-browsing day: 80 posts with comments actually viewed, average 6 scored comments each, ~250 tokens/comment + ~400 tokens/post context ≈ 150 k input tokens/day, a few k output. On Haiku-class pricing that is **on the order of a few cents per day**, before caching (which should cut repeat views substantially, since LinkedIn re-shows the same engagement-farmed posts). Daily budget cap in the Worker defaults to ~$0.50/day.
+
+## 7. Testing
+
+- **Rubric quality (the part that matters most):** a fixture file of ~60 real (anonymised) post+comment pairs labelled by hand — restatements, genuine anecdotes, polite dissent, congrats-on-promotion social comments, engagement bait. A scoring script runs the prompt against fixtures and reports precision/recall per category. This is the regression suite for every prompt change (`promptVersion` bump).
+- **DOM adapter:** unit tests against saved LinkedIn HTML snapshots (feed post, detail page, nested replies, "load more comments" state). Snapshots refreshed when selectors break.
+- **Worker:** request validation, cache hit/miss, budget enforcement, malformed-LLM-output handling — plain vitest, mirroring the existing worker's setup.
+- **End-to-end:** manual checklist on a real session (mark mode, suppress mode, threshold change, allowlist, kill switch), since LinkedIn login can't sensibly run in CI.
+
+## 8. Build order (v1)
+
+1. Worker + rubric prompt + fixture scoring harness — validate the classifier offline before any extension code exists.
+2. DOM adapter + snapshot tests.
+3. Scheduler + service worker client + cache.
+4. Renderer (mark mode first), options page (threshold, mode, pause).
+5. Suppress mode, allowlist, circuit breaker polish.
+
+v2 candidates, in rough priority: cross-comment homogenisation clustering (Q6), scoring posts themselves, "check my own draft before posting", Firefox port.
+
+---
+
+## 9. Decisions for your review
+
+Each item shows the **default this design assumes** (marked ✦) and the alternatives. Overriding any of these is fine; only Q6 and Q2 would meaningfully reshape the design.
+
+**Q1. Default treatment of flagged comments?**
+- ✦ **Mark (dim + reason badge), with suppress available in settings.** Builds trust first; you see what it *would* hide and can judge the rubric before letting it hide things.
+- Suppress by default — cleaner feed immediately, but misclassifications are invisible.
+
+**Q2. Backend shape?**
+- ✦ **Hosted Cloudflare Worker in this repo (shared-secret auth, Anthropic key as Worker secret).** Matches your existing stack, gives server-side caching and a hard budget cap, and keeps the API key out of the extension.
+- BYO-key: extension calls the Anthropic API directly with a key you paste into the options page. One less moving part, but the key sits in extension storage, there's no shared cache, and no server-side budget enforcement.
+
+**Q3. Model?**
+- ✦ **Claude Haiku (claude-haiku-4-5)** — this is a classification task with a tight rubric; cheap and fast matters more than depth.
+- Sonnet for borderline-case quality, at several× the cost. Could also be a per-request escalation later (Haiku first, Sonnet when Haiku reports low confidence).
+
+**Q4. Strictness model?**
+- ✦ **Category flags + a single 0–100 threshold slider (default 40), categories `restatement` / `generic-praise` / `engagement-bait` flagged out of the box.** One knob plus visible reasons.
+- Simpler binary (flag/keep, no slider) — fewer settings but no way to tune without prompt edits.
+- Three presets (lenient/balanced/strict) mapping to threshold values — could be layered on later regardless.
+
+**Q5. What gets scored?**
+- ✦ **Top-level comments and replies, feed + post-detail pages, lazily (viewport only).** Replies are scored against post + parent comment.
+- Top-level comments only — cheaper and simpler, but reply chains are where a lot of the affirmation slop lives.
+
+**Q6. Include cross-comment homogenisation ("idea clustering") in v1?**
+- ✦ **No — v2.** It's the most faithful rendering of Green's thesis (many comments expressing the *same* idea), but it needs embeddings, per-post aggregation, and a different UI ("12 comments make this same point — show one"). v1's per-comment delta scoring already catches most of the same content.
+- Yes, in v1 — adds roughly an embeddings pipeline and a grouping UI to the initial scope.
+
+**Q7. Send author names/headlines to the LLM?**
+- ✦ **No — text only.** Slightly weaker signal (can't use "this commenter always posts this") but cleaner privacy posture and the rubric doesn't need identity.
+- Yes — marginal accuracy gain for engagement-bait detection (headline like "Helping founders 10x their reach" is a strong prior), at the cost of sending third-party PII to the API.
+
+**Q8. Your own comments and your connections?**
+- ✦ **Score everyone uniformly; per-author allowlist in settings for people you never want dimmed.** No special-casing of 1st-degree connections.
+- Auto-exempt 1st-degree connections — friendlier, but they're not exempt from posting slop, and degree detection adds DOM fragility.
+
+**Q9. Include "check my own draft before posting" in v1?**
+- ✦ **No — v2.** Different UX surface (composer intercept) and a different prompt; keeps v1 read-only, which also matters for the ToS posture in Q10.
+- Yes — it's arguably the highest-personal-value feature (avoid contributing to the problem), if you'd rather have it early.
+
+**Q10. ToS risk acknowledgement.**
+- ✦ **Proceed as a passive, read-only, personal-use tool with the mitigations in §5.** No automated actions, no bulk collection, viewport-lazy only.
+- If you're not comfortable with the residual account risk, the alternative is a non-extension form (e.g. a bookmarklet you trigger manually per page) — materially worse UX, marginally lower footprint.
+
+**Q11. Extension name?** Working name `linkedin-substance-filter` (folder/repo name). Candidates for the user-facing name: **Substance**, **Signal**, **Delta**, **Earnest**. Cosmetic — pick at any point.
