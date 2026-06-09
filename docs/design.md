@@ -1,6 +1,6 @@
 # LinkedIn Substance Filter — Design
 
-*Status: draft for review — 2026-06-09*
+*Status: draft for review — 2026-06-09 (rev 2: Q2 resolved to BYOK after ToS/legal research, see §5)*
 *Produced via an unattended brainstorming run; all major decision points are collated in the **Decisions for your review** section at the end. Defaults marked there are what this design assumes unless you override them.*
 
 ## 1. Problem statement
@@ -16,7 +16,7 @@ This project is a browser extension that activates on LinkedIn, evaluates commen
 - On the LinkedIn feed and post-detail pages, score each visible comment for *informational delta relative to the post* (and, where relevant, the comment thread).
 - Let the user choose between **mark** (badge + dim, still readable) and **suppress** (collapse behind a one-click reveal). Never hard-delete from the DOM.
 - Keep per-day LLM cost trivially small via batching, caching, and lazy evaluation (only comments actually scrolled into view).
-- Degrade gracefully: if the backend is down, rate-limited, or LinkedIn changes its DOM, the page behaves exactly as vanilla LinkedIn.
+- Degrade gracefully: if the LLM API is down, rate-limited, or LinkedIn changes its DOM, the page behaves exactly as vanilla LinkedIn.
 
 **Non-goals (v1)**
 
@@ -72,28 +72,25 @@ flowchart TB
             render["Renderer<br/>(badges, collapse)"]
         end
         subgraph sw["Service worker (background)"]
-            api["API client"]
-            cache["Result cache<br/>(chrome.storage.local, LRU)"]
+            api["API client<br/>(BYO Anthropic key,<br/>prompt + rubric)"]
+            cache["Result cache + token budget<br/>(chrome.storage.local, LRU)"]
         end
-        opts["Options page<br/>mode (mark/suppress), threshold,<br/>category toggles, allowlist, pause"]
-    end
-
-    subgraph cf["Cloudflare Worker (same stack as spotify-transcript-worker)"]
-        endpoint["POST /v1/score<br/>prompt + rubric, rate limiting"]
-        kv["KV cache"]
+        opts["Options page<br/>API key, mode (mark/suppress), threshold,<br/>category toggles, allowlist, pause"]
     end
 
     llm["Anthropic API<br/>(Haiku)"]
+    pool["v2, opt-in: shared cache pool<br/>(Cloudflare Worker + KV)<br/>hashes and scores only —<br/>never raw text, never API keys"]
 
     dom --> sched
     sched <-- "messages" --> api
     api --> cache
     api -- "scores" --> render
     opts -. "settings" .-> cs
-    api -- "HTTPS, shared-secret header" --> endpoint
-    endpoint --> kv
-    endpoint --> llm
+    api -- "HTTPS" --> llm
+    api -. "optional" .-> pool
 ```
+
+There is deliberately **no server in the v1 data path**. The extension calls the Anthropic API directly with a key the user pastes into the options page (BYOK). Besides simplifying v1, this is a legal-posture decision: a central backend receiving LinkedIn post/comment text from users' sessions is the fact pattern LinkedIn litigates against (centralised collection of its data, as in *hiQ*), whereas a tool whose operator never touches LinkedIn content has no such surface. See §5 and Decision Q2.
 
 ### Components
 
@@ -103,16 +100,16 @@ flowchart TB
 
 **Renderer** — applies results. *Mark* mode: dim the comment to ~55% opacity and add a small badge (`≈ restates post`); hovering/clicking the badge restores full opacity. *Suppress* mode: collapse to a one-line stub — `1 low-substance comment hidden — show` — mirroring LinkedIn's own "see more" affordance. All rendering is additive CSS classes; removing the extension's stylesheet restores vanilla LinkedIn exactly.
 
-**API client + cache (service worker)** — hashes `(postTextHash, commentTextHash, promptVersion)` and checks `chrome.storage.local` before calling the backend; entries expire after 14 days or by LRU at ~5 MB. Handles retry-with-backoff and a circuit breaker (after 3 consecutive backend failures, stop trying for 10 minutes — page stays vanilla).
+**API client + cache (service worker)** — holds the user's Anthropic key (from the options page, stored in `chrome.storage.local`), the rubric prompt, and a `promptVersion`. Hashes `(postTextHash, commentTextHash, promptVersion)` and checks the local cache before calling the API; entries expire after 14 days or by LRU at ~5 MB. Calls `api.anthropic.com` directly from the MV3 service worker (with the `anthropic-dangerous-direct-browser-access` header), validates responses against the result schema, and tracks a local daily token budget — when exceeded, scoring pauses until midnight and the toolbar icon shows the paused state. Handles retry-with-backoff and a circuit breaker (after 3 consecutive API failures, stop trying for 10 minutes — page stays vanilla).
 
-**Cloudflare Worker** — a single `POST /v1/score` endpoint: `{ post: string, comments: [{id, text, isReply}] }` → `{ results: [{id, category, score}] }`. Holds the Anthropic API key as a Worker secret, authenticates the extension with a static shared-secret header (sufficient for a personal tool — Decision Q2), has its own KV cache keyed identically to the client cache (so a fresh browser profile doesn't re-spend tokens), and enforces a daily request/token budget that returns `429` when exceeded. Lives in this repo next to `spotify-transcript-worker`, same wrangler/TypeScript conventions.
+**Shared cache pool (v2, opt-in)** — a small Cloudflare Worker + KV service (same stack as `spotify-transcript-worker`) that lets installs share scoring results without sharing content: clients `GET` by `(postTextHash, commentTextHash, promptVersion)` and `PUT` `(hash, category, score)` for results they computed with their own key. The server never receives raw text or API keys — auditable from the request payloads alone — so it adds no LinkedIn-data-collection surface (§5). v1 ships without it.
 
 ### Data flow (happy path)
 
 1. User scrolls; a post's comments enter the viewport.
 2. Scheduler extracts post + visible comments via the DOM adapter, sends one message to the service worker.
-3. Service worker answers cached comments instantly; uncached ones go to the Worker in one request.
-4. Worker checks KV, calls Haiku for the remainder with the rubric prompt, returns categories + scores, populates KV.
+3. Service worker answers cached comments instantly; uncached ones go to the Anthropic API in one batched request with the rubric prompt.
+4. Categories + scores come back, are validated against the schema, and populate the local cache.
 5. Renderer badges/collapses comments scoring below the user's threshold whose category is in the user's flag set; everything else is untouched.
 6. New comments appearing later (LinkedIn lazy-loads them) are caught by the MutationObserver and go through the same path.
 
@@ -120,54 +117,64 @@ flowchart TB
 
 | Failure | Behaviour |
 |---|---|
-| Backend unreachable / 5xx / 429 | Circuit breaker; comments render vanilla; small toolbar-icon state change, no in-page nagging |
-| LLM returns malformed output | Worker validates against schema; unparseable items return `unscorable`; client treats as keep |
+| Anthropic API unreachable / 5xx / 429 | Circuit breaker; comments render vanilla; small toolbar-icon state change, no in-page nagging |
+| LLM returns malformed output | Client validates against schema; unparseable items become `unscorable`, treated as keep |
+| Invalid/expired API key (401) | Scoring stops; toolbar icon shows key-error state linking to options page |
 | LinkedIn DOM changed | Sentinel self-check fails → extension dormant for the session, one console warning |
 | Post text unavailable (e.g. shared-post wrapper) | Score comment standalone with a degraded rubric ("does this say anything concrete?") and lower confidence |
-| Daily budget exceeded | Worker 429 with `Retry-After: tomorrow`; client shows "paused (budget)" state on the icon |
+| Daily token budget exceeded | Local budget tracker pauses scoring until midnight; "paused (budget)" state on the icon |
 
 **Failure philosophy: always fail open.** A broken filter must never hide comments it didn't actually score.
 
-## 5. Privacy and ToS notes
+## 5. Privacy, ToS, and legal posture
 
-- Comment and post text (other people's public content) is sent to your Worker and on to the Anthropic API. Nothing is persisted beyond hashed-key caches of `(hash → category/score)`; raw text is never stored at rest. No author names are sent to the LLM (Decision Q7).
-- Reading the DOM of pages you're browsing is client-side and personal-use, but LinkedIn's User Agreement prohibits automated processing of profile/content data broadly, and LinkedIn does ban accounts for extension use (mostly automation/scraping tools). Risk for a passive, read-only, personal tool is low but nonzero. Mitigations: no automated actions ever (no likes/comments/follows), no bulk collection, throttled and lazy evaluation only of what you actually view. Flagged as Decision Q10 for your explicit acknowledgement.
-- If the extension is ever distributed beyond personal use, the Chrome Web Store "remote code / user data" policies and a privacy policy become relevant — out of scope for v1.
+*(Researched 2026-06; not legal advice.)*
+
+**Is this a ToS violation? Yes, strictly.** LinkedIn's [prohibited software and extensions policy](https://www.linkedin.com/help/linkedin/answer/a1341387) bans third-party software that "scrape[s], modif[ies] the appearance of, or automate[s] activity on" LinkedIn, and User Agreement §8.2 separately prohibits (a) overlaying/modifying the Services' appearance (inserting, removing, covering, or obscuring elements) and (b) using any means to "scrape or copy" data from the Services. Dimming/collapsing comments and inserting badges falls under (a); transmitting comment text to an LLM API arguably falls under (b). These clauses are not dead letters: *hiQ Labs v. LinkedIn* ended in 2022 with the court holding the User Agreement's anti-scraping terms **enforceable as contract**, a $500k judgment against hiQ, and a permanent injunction.
+
+**Enforcement reality is category-dependent.** LinkedIn's documented enforcement — account restrictions for users, cease-and-desists for developers (Browserflow, Sell Hack, the blacklisted-plugins lists) — overwhelmingly targets **automation and bulk scraping**. Passive appearance-only filters (LinkOff, LinkedIn Feed Blocker, no-noise-linkedin) have sat on the Chrome Web Store for years without documented user bans. A passive extension also makes no extra requests to LinkedIn's servers, so server-side detection is essentially nil; the realistic detection vector is client-side fingerprinting of a *popular* extension's DOM mutations. The cautionary precedent for UI-only tools is Meta, not LinkedIn: Meta permanently banned the developer of "Unfollow Everything" (a passive feed tool) and sent a C&D; the follow-on *Zuckerman v. Meta* attempt to pre-clear such a tool was dismissed as unripe. Conclusion: **personal use → very low risk; public release under your name → moderate risk of a developer C&D if it gains visibility.**
+
+**Australian angle.** Australian members contract with LinkedIn's US entity under foreign governing law, but the Australian Consumer Law applies to Australian consumers regardless of a foreign choice-of-law clause (*ACCC v Valve*, 2016). Under the unfair-contract-terms regime (strengthened Nov 2023), a blanket no-appearance-modification term is *arguably* unfair (significant imbalance; the ad-blocker analogy), and an unfair term is void. However: it is untested for this clause; LinkedIn has a credible "legitimate interest" defence at least for the anti-scraping term; and the UCT regime does not practically prevent LinkedIn from restricting an account — it only gives a cause of action afterwards. Critically, it protects you as a *consumer*; it offers essentially nothing to you as a *developer distributing a tool*, where LinkedIn's enforcement (C&D, Chrome Web Store takedown pressure, worst-case US litigation) operates outside Australian consumer law. Treat the ACL as a theoretical backstop, not a shield.
+
+**Architectural consequence (drives Q2).** The single biggest avoidable risk amplifier for any public release is operating a central server that receives LinkedIn content from many users' sessions — that is the *hiQ*-shaped fact pattern of centralised data collection, and it makes the operator (you) the target rather than the tool. Hence the BYOK design: no server ever touches LinkedIn content or user keys, and the optional v2 cache pool exchanges only content hashes and scores, verifiable from its request payloads.
+
+**Privacy.** Comment and post text (other people's public content) goes only from the user's browser to the Anthropic API under the user's own key. Nothing is persisted beyond `(hash → category/score)` cache entries; raw text is never stored at rest; no author names are sent to the LLM (Decision Q7).
+
+**Mitigations regardless of release decision:** read-only forever (no automated likes/comments/follows/connects — this is the line LinkedIn actually polices), viewport-lazy evaluation only of content actually viewed, throttled, no bulk collection, and a one-click pause. If released publicly: Chrome Web Store data-use disclosures and a privacy policy required; consider not branding it primarily as a "LinkedIn tool" in store metadata.
 
 ## 6. Cost model (defaults)
 
-Assume a heavy-browsing day: 80 posts with comments actually viewed, average 6 scored comments each, ~250 tokens/comment + ~400 tokens/post context ≈ 150 k input tokens/day, a few k output. On Haiku-class pricing that is **on the order of a few cents per day**, before caching (which should cut repeat views substantially, since LinkedIn re-shows the same engagement-farmed posts). Daily budget cap in the Worker defaults to ~$0.50/day.
+Assume a heavy-browsing day: 80 posts with comments actually viewed, average 6 scored comments each, ~250 tokens/comment + ~400 tokens/post context ≈ 150 k input tokens/day, a few k output. On Haiku-class pricing that is **on the order of a few cents per day**, before caching (which should cut repeat views substantially, since LinkedIn re-shows the same engagement-farmed posts). The client-side daily budget defaults to ~$0.50/day equivalent in tokens, adjustable in options.
 
 ## 7. Testing
 
 - **Rubric quality (the part that matters most):** a fixture file of ~60 real (anonymised) post+comment pairs labelled by hand — restatements, genuine anecdotes, polite dissent, congrats-on-promotion social comments, engagement bait. A scoring script runs the prompt against fixtures and reports precision/recall per category. This is the regression suite for every prompt change (`promptVersion` bump).
 - **DOM adapter:** unit tests against saved LinkedIn HTML snapshots (feed post, detail page, nested replies, "load more comments" state). Snapshots refreshed when selectors break.
-- **Worker:** request validation, cache hit/miss, budget enforcement, malformed-LLM-output handling — plain vitest, mirroring the existing worker's setup.
+- **Service worker logic:** cache hit/miss, budget enforcement, circuit breaker, malformed-LLM-output handling — plain vitest with a mocked Anthropic client.
 - **End-to-end:** manual checklist on a real session (mark mode, suppress mode, threshold change, allowlist, kill switch), since LinkedIn login can't sensibly run in CI.
 
 ## 8. Build order (v1)
 
-1. Worker + rubric prompt + fixture scoring harness — validate the classifier offline before any extension code exists.
+1. Rubric prompt + fixture scoring harness (local script hitting the Anthropic API) — validate the classifier offline before any extension code exists.
 2. DOM adapter + snapshot tests.
-3. Scheduler + service worker client + cache.
-4. Renderer (mark mode first), options page (threshold, mode, pause).
+3. Scheduler + service worker API client + cache + budget tracking.
+4. Renderer (mark mode first), options page (API key, threshold, mode, pause).
 5. Suppress mode, allowlist, circuit breaker polish.
 
-v2 candidates, in rough priority: cross-comment homogenisation clustering (Q6), scoring posts themselves, "check my own draft before posting", Firefox port.
+v2 candidates, in rough priority: cross-comment homogenisation clustering (Q6), opt-in hash-only shared cache pool (Q2), scoring posts themselves, "check my own draft before posting", Firefox port.
 
 ---
 
 ## 9. Decisions for your review
 
-Each item shows the **default this design assumes** (marked ✦) and the alternatives. Overriding any of these is fine; only Q6 and Q2 would meaningfully reshape the design.
+Each item shows the **default this design assumes** (marked ✦) and the alternatives. Overriding any of these is fine; only Q6 would meaningfully reshape the design (Q2 is now resolved — see below).
 
 **Q1. Default treatment of flagged comments?**
 - ✦ **Mark (dim + reason badge), with suppress available in settings.** Builds trust first; you see what it *would* hide and can judge the rubric before letting it hide things.
 - Suppress by default — cleaner feed immediately, but misclassifications are invisible.
 
-**Q2. Backend shape?**
-- ✦ **Hosted Cloudflare Worker in this repo (shared-secret auth, Anthropic key as Worker secret).** Matches your existing stack, gives server-side caching and a hard budget cap, and keeps the API key out of the extension.
-- BYO-key: extension calls the Anthropic API directly with a key you paste into the options page. One less moving part, but the key sits in extension storage, there's no shared cache, and no server-side budget enforcement.
+**Q2. Backend shape? — RESOLVED: BYOK, no server in v1.**
+Originally a hosted Cloudflare Worker vs BYOK choice, conditional on the public-release question. The legal research (§5) resolved it: a central server receiving LinkedIn content from users' sessions is the *hiQ*-shaped fact pattern and the main avoidable risk if this is ever released, while for personal use BYOK is simply fewer moving parts (the key sitting in your own browser's extension storage is a non-issue). So **the extension calls the Anthropic API directly with a user-supplied key in both branches** of the release decision; budget enforcement and caching move client-side. The shared-cache benefit returns in v2 as an opt-in pool that exchanges only `(content hash → category/score)` — never raw text, never keys — which keeps the operator out of the data path and is auditable from the request payloads themselves.
 
 **Q3. Model?**
 - ✦ **Claude Haiku (claude-haiku-4-5)** — this is a classification task with a tight rubric; cheap and fast matters more than depth.
@@ -198,8 +205,11 @@ Each item shows the **default this design assumes** (marked ✦) and the alterna
 - ✦ **No — v2.** Different UX surface (composer intercept) and a different prompt; keeps v1 read-only, which also matters for the ToS posture in Q10.
 - Yes — it's arguably the highest-personal-value feature (avoid contributing to the problem), if you'd rather have it early.
 
-**Q10. ToS risk acknowledgement.**
-- ✦ **Proceed as a passive, read-only, personal-use tool with the mitigations in §5.** No automated actions, no bulk collection, viewport-lazy only.
-- If you're not comfortable with the residual account risk, the alternative is a non-extension form (e.g. a bookmarklet you trigger manually per page) — materially worse UX, marginally lower footprint.
+**Q10. Release posture (supersedes the original ToS-acknowledgement question).**
+The research in §5 settles the facts: strict ToS violation either way; personal use very low risk; public release a genuine but moderate risk (developer C&D à la Browserflow/Unfollow Everything if it gains visibility; the ACL is no shield for a developer). The BYOK architecture (Q2) is correct under every option, so this decision **doesn't block implementation** — it only affects v2 polish (store listing, privacy policy, cache pool).
+- ✦ **Build for personal use now; defer the release decision until the tool proves itself.** Nothing in v1 forecloses any option.
+- Personal only, permanently — lowest risk, simplest.
+- Public from the start (GitHub source + Chrome Web Store) — accept the C&D risk, add store disclosures/privacy policy to scope.
+- Public but low-profile — GitHub source only, unpacked install, no store listing, no LinkedIn branding; most of the reach-conscious middle ground.
 
 **Q11. Extension name?** Working name `linkedin-substance-filter` (folder/repo name). Candidates for the user-facing name: **Substance**, **Signal**, **Delta**, **Earnest**. Cosmetic — pick at any point.
