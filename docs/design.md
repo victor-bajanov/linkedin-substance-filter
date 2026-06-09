@@ -63,28 +63,36 @@ The numeric score lets the user set a strictness threshold; the category powers 
 
 ## 4. Architecture
 
-```
-┌────────────────────────────── Chrome (MV3) ──────────────────────────────┐
-│  content script (linkedin.com)          service worker (background)      │
-│  ┌─────────────┐ ┌────────────┐         ┌──────────┐ ┌────────────────┐  │
-│  │ DOM adapter │→│ scheduler  │──msg──→ │ API      │→│ result cache   │  │
-│  │ (selectors, │ │ (visibility│ ←─msg── │ client   │ │ (chrome.storage│  │
-│  │  extraction)│ │  batching) │         │          │ │  .local, LRU)  │  │
-│  └─────────────┘ └────────────┘         └──────────┘ └────────────────┘  │
-│  ┌─────────────┐                                                         │
-│  │ renderer    │   options page: mode (mark/suppress), threshold,        │
-│  │ (badges,    │   category toggles, author allowlist, pause switch      │
-│  │  collapse)  │                                                         │
-│  └─────────────┘                                                         │
-└───────────────────────────────────┬───────────────────────────────────────┘
-                                    │ HTTPS, shared-secret header
-                          ┌─────────▼──────────┐
-                          │ Cloudflare Worker  │   (same stack as
-                          │  /v1/score (POST)  │    spotify-transcript-worker)
-                          │  prompt + rubric   │
-                          │  KV cache          │──→ Anthropic API (Haiku)
-                          │  rate limiting     │
-                          └────────────────────┘
+```mermaid
+flowchart TB
+    subgraph chrome["Chrome extension (MV3)"]
+        subgraph cs["Content script (linkedin.com)"]
+            dom["DOM adapter<br/>(selectors, extraction)"]
+            sched["Scheduler<br/>(visibility, batching)"]
+            render["Renderer<br/>(badges, collapse)"]
+        end
+        subgraph sw["Service worker (background)"]
+            api["API client"]
+            cache["Result cache<br/>(chrome.storage.local, LRU)"]
+        end
+        opts["Options page<br/>mode (mark/suppress), threshold,<br/>category toggles, allowlist, pause"]
+    end
+
+    subgraph cf["Cloudflare Worker (same stack as spotify-transcript-worker)"]
+        endpoint["POST /v1/score<br/>prompt + rubric, rate limiting"]
+        kv["KV cache"]
+    end
+
+    llm["Anthropic API<br/>(Haiku)"]
+
+    dom --> sched
+    sched <-- "messages" --> api
+    api --> cache
+    api -- "scores" --> render
+    opts -. "settings" .-> cs
+    api -- "HTTPS, shared-secret header" --> endpoint
+    endpoint --> kv
+    endpoint --> llm
 ```
 
 ### Components
