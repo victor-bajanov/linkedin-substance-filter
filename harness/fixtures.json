@@ -1,0 +1,45 @@
+[
+  {
+    "name": "idea-post-remote-work",
+    "postText": "Hot take: remote work has made most teams MORE productive, not less. The data from our 200-person org: output up 14%, attrition halved. The office was never about productivity — it was about managerial comfort.",
+    "comments": [
+      { "id": "a1", "text": "Couldn't agree more. Remote work has really shown that productivity isn't about where you sit but about output. The office was indeed more about comfort for managers than results for teams. Great breakdown!", "expected": "restatement" },
+      { "id": "a2", "text": "Great insights! Thanks for sharing 🙌", "expected": "generic-praise" },
+      { "id": "a3", "text": "We saw the opposite with juniors: our grad cohort took ~8 months longer to reach independent delivery remotely. Output metrics hid it because seniors absorbed the slack.", "expected": "dissent" },
+      { "id": "a4", "text": "I help founders 10x their LinkedIn reach — check the link in my profile for my free remote-team playbook!", "expected": "engagement-bait" }
+    ]
+  },
+  {
+    "name": "promotion-announcement",
+    "postText": "Some personal news: thrilled to share that I've been promoted to VP of Engineering at Acme! Grateful to my amazing team and mentors.",
+    "comments": [
+      { "id": "b1", "text": "Congratulations Maria, so well deserved! 🎉", "expected": "social" },
+      { "id": "b2", "text": "Congrats! BTW I run a executive coaching practice for new VPs — DM me for a free intro session.", "expected": "engagement-bait" }
+    ]
+  },
+  {
+    "name": "ai-hiring-claim",
+    "postText": "Unpopular opinion: AI screening tools reject more qualified candidates than bad recruiters ever did. We A/B tested ours against a human panel for one quarter and the overlap in top-decile picks was just 31%.",
+    "comments": [
+      { "id": "c1", "text": "31% overlap doesn't tell us which list was better though — did you track on-the-job performance of hires from each pipeline? Without that, the human panel might be the miscalibrated one.", "expected": "question" },
+      { "id": "c2", "text": "This matches the audit literature: tools trained on past hiring decisions inherit the screening errors AND add OCR/parsing failures on non-standard CV formats, which alone can knock out 10-15% of applicants.", "expected": "extension" },
+      { "id": "c3", "text": "So true. AI screening tools really are rejecting qualified candidates at a worrying rate. The 31% overlap figure says it all.", "expected": "restatement" }
+    ]
+  },
+  {
+    "name": "career-advice-listicle",
+    "postText": "5 things I wish I knew at 25: 1. Your network is your net worth. 2. Skills compound. 3. Job titles are rented, skills are owned. 4. Feedback is a gift. 5. Rest is productive.",
+    "comments": [
+      { "id": "d1", "text": "Number 5 took me a decade to learn — I burned out at 31, took a three-month break everyone said would kill my career, and came back to a better job within six weeks of searching.", "expected": "anecdote" },
+      { "id": "d2", "text": "Love this! So much value in one post. Saving this one. 🔥", "expected": "generic-praise" }
+    ]
+  },
+  {
+    "name": "short-and-noise",
+    "postText": "Shipped our new onboarding flow today. 40% drop in time-to-first-action. Write-up in comments.",
+    "comments": [
+      { "id": "e1", "text": "👏", "expected": "unscorable" },
+      { "id": "e2", "text": "Did the 40% hold for enterprise users with SSO, or is that blended? We saw onboarding wins evaporate once IT-managed accounts hit the flow.", "expected": "question" }
+    ]
+  }
+]
