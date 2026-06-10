@@ -1,0 +1,37 @@
+/* All rendering is additive; removing this sheet restores vanilla LinkedIn. */
+.lsf-dim > :not(.lsf-badge) {
+  opacity: 0.55;
+}
+
+.lsf-hidden {
+  display: none !important;
+}
+
+.lsf-badge {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #5f5f5f;
+  background: #f3f2ef;
+  border: 1px solid #e0dfdc;
+  border-radius: 10px;
+  padding: 0 8px;
+  margin: 4px 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.lsf-stub {
+  display: block;
+  font-size: 12px;
+  color: #5f5f5f;
+  background: none;
+  border: none;
+  padding: 4px 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.lsf-stub:hover {
+  text-decoration: underline;
+}

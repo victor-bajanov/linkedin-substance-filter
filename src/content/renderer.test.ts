@@ -1,0 +1,66 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS, ScoreResult, Settings } from '../shared/types';
+import { ExtractedComment } from './dom-adapter';
+import { applyResult, clearAll, shouldFlag } from './renderer';
+
+function comment(author = 'Alice Example'): ExtractedComment {
+  const element = document.createElement('article');
+  document.body.appendChild(element);
+  return { key: 'c1', text: 'body', author, isReply: false, element };
+}
+
+const flagged: ScoreResult = { id: 'c1', category: 'restatement', score: 10 };
+const substantive: ScoreResult = { id: 'c1', category: 'dissent', score: 80 };
+
+beforeEach(() => {
+  document.body.innerHTML = '';
+});
+
+describe('shouldFlag', () => {
+  it('flags low-scoring flagged categories only', () => {
+    expect(shouldFlag(flagged, DEFAULT_SETTINGS, 'Alice')).toBe(true);
+    expect(shouldFlag(substantive, DEFAULT_SETTINGS, 'Alice')).toBe(false);
+    expect(shouldFlag({ ...flagged, score: 50 }, DEFAULT_SETTINGS, 'Alice')).toBe(false); // above threshold 40
+  });
+
+  it('never flags allowlisted authors (case-insensitive)', () => {
+    const s: Settings = { ...DEFAULT_SETTINGS, allowlist: ['alice example'] };
+    expect(shouldFlag(flagged, s, 'Alice Example')).toBe(false);
+  });
+});
+
+describe('applyResult', () => {
+  it('mark mode dims and adds a reason badge', () => {
+    const c = comment();
+    applyResult(c, flagged, DEFAULT_SETTINGS);
+    expect(c.element.classList.contains('lsf-dim')).toBe(true);
+    expect(c.element.querySelector('.lsf-badge')?.textContent).toContain('restates the post');
+  });
+
+  it('suppress mode hides the comment behind a stub button that reveals it', () => {
+    const c = comment();
+    applyResult(c, flagged, { ...DEFAULT_SETTINGS, mode: 'suppress' });
+    expect(c.element.classList.contains('lsf-hidden')).toBe(true);
+    const stub = document.querySelector<HTMLButtonElement>('.lsf-stub');
+    expect(stub).not.toBeNull();
+    stub!.click();
+    expect(c.element.classList.contains('lsf-hidden')).toBe(false);
+    expect(document.querySelector('.lsf-stub')).toBeNull();
+  });
+
+  it('does not touch unflagged comments and is idempotent on re-apply', () => {
+    const c = comment();
+    applyResult(c, flagged, DEFAULT_SETTINGS);
+    applyResult(c, substantive, DEFAULT_SETTINGS); // re-score clears old decoration
+    expect(c.element.classList.contains('lsf-dim')).toBe(false);
+    expect(c.element.querySelector('.lsf-badge')).toBeNull();
+  });
+
+  it('clearAll restores vanilla DOM', () => {
+    const c = comment();
+    applyResult(c, flagged, { ...DEFAULT_SETTINGS, mode: 'suppress' });
+    clearAll(document);
+    expect(document.querySelector('.lsf-stub')).toBeNull();
+    expect(c.element.classList.contains('lsf-hidden')).toBe(false);
+  });
+});
