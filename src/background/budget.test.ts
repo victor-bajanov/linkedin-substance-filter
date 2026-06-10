@@ -17,4 +17,10 @@ describe('budget', () => {
     await addUsage(1000, day1);
     expect(await budgetExceeded(500, day2)).toBe(false);
   });
+
+  it('does not lose usage under concurrent addUsage', async () => {
+    await Promise.all([addUsage(100, day1), addUsage(200, day1)]);
+    expect(await budgetExceeded(300, day1)).toBe(true);
+    expect(await budgetExceeded(301, day1)).toBe(false);
+  });
 });

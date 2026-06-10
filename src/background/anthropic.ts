@@ -21,7 +21,7 @@ interface MessagesResponse {
   usage?: { input_tokens?: number; output_tokens?: number };
 }
 
-export async function callClaude(apiKey: string, system: string, user: string): Promise<LlmReply> {
+export async function callClaude(apiKey: string, system: string, user: string, maxTokens = 2000): Promise<LlmReply> {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -33,7 +33,7 @@ export async function callClaude(apiKey: string, system: string, user: string): 
     },
     body: JSON.stringify({
       model: ANTHROPIC_MODEL,
-      max_tokens: 2000,
+      max_tokens: maxTokens,
       system,
       messages: [{ role: 'user', content: user }],
     }),

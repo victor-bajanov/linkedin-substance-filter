@@ -27,7 +27,7 @@ export async function cacheGetMany(keys: string[], now = Date.now()): Promise<Ma
   return hits;
 }
 
-export async function cacheSetMany(entries: Map<string, CachedScore>, now = Date.now()): Promise<void> {
+async function doSetMany(entries: Map<string, CachedScore>, now: number): Promise<void> {
   const map = await read();
   for (const [k, v] of entries) map[k] = v;
   const live = Object.keys(map).filter((k) => {
@@ -42,4 +42,12 @@ export async function cacheSetMany(entries: Map<string, CachedScore>, now = Date
     for (const k of live.slice(0, live.length - CACHE_MAX_ENTRIES)) delete map[k];
   }
   await chrome.storage.local.set({ [STORAGE_KEY]: map });
+}
+
+let writeLock: Promise<void> = Promise.resolve();
+
+export function cacheSetMany(entries: Map<string, CachedScore>, now = Date.now()): Promise<void> {
+  const task = writeLock.then(() => doSetMany(entries, now));
+  writeLock = task.catch(() => {});
+  return task;
 }

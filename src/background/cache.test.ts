@@ -28,4 +28,14 @@ describe('score cache', () => {
     expect(hits.has('k0')).toBe(false); // oldest evicted
     expect(hits.has('fresh')).toBe(true);
   });
+
+  it('does not lose writes under concurrent setMany', async () => {
+    await Promise.all([
+      cacheSetMany(new Map([['a', { category: 'dissent', score: 80, at: 1 }]]), 1),
+      cacheSetMany(new Map([['b', { category: 'question', score: 60, at: 1 }]]), 1),
+    ]);
+    const hits = await cacheGetMany(['a', 'b'], 2);
+    expect(hits.has('a')).toBe(true);
+    expect(hits.has('b')).toBe(true);
+  });
 });

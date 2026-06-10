@@ -8,10 +8,6 @@ const PROCESSED_ATTR = 'lsfState'; // dataset flag: 'done' once sent for scoring
 
 async function main(): Promise<void> {
   let settings: Settings = await loadSettings();
-  onSettingsChanged((s) => {
-    settings = s;
-    if (s.paused) clearAll(document);
-  });
 
   // Sentinel: if LinkedIn's markup changed, stay dormant rather than mis-render.
   setTimeout(() => {
@@ -20,6 +16,7 @@ async function main(): Promise<void> {
     }
   }, 10_000);
 
+  // Relies on dataset.lsfKey stability: re-extracting the same element yields the same key.
   const byKey = new Map<string, ExtractedComment>();
 
   async function scorePost(post: HTMLElement): Promise<void> {
@@ -60,6 +57,30 @@ async function main(): Promise<void> {
 
   const queue = new BatchQueue<HTMLElement>(700, (posts) => {
     for (const post of new Set(posts)) void scorePost(post);
+  });
+
+  onSettingsChanged((s) => {
+    const prev = settings;
+    settings = s;
+    if (s.paused) {
+      clearAll(document);
+      return;
+    }
+    const renderingChanged =
+      prev.paused !== s.paused ||
+      prev.mode !== s.mode ||
+      prev.threshold !== s.threshold ||
+      prev.flaggedCategories.join() !== s.flaggedCategories.join() ||
+      prev.allowlist.join() !== s.allowlist.join();
+    if (renderingChanged) {
+      // Re-render from scratch: clear decoration and processed flags, then
+      // re-queue visible posts (cached scores make this nearly free).
+      clearAll(document);
+      for (const el of document.querySelectorAll<HTMLElement>('[data-lsf-state]')) {
+        delete el.dataset[PROCESSED_ATTR];
+      }
+      for (const post of findPosts(document)) queue.add(post);
+    }
   });
 
   const io = new IntersectionObserver(

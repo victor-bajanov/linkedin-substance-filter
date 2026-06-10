@@ -26,8 +26,16 @@ describe('callClaude', () => {
     expect(headers['anthropic-dangerous-direct-browser-access']).toBe('true');
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe(ANTHROPIC_MODEL);
+    expect(body.max_tokens).toBe(2000);
     expect(body.system).toBe('SYS');
     expect(body.messages).toEqual([{ role: 'user', content: 'USER' }]);
+  });
+
+  it('passes a custom max_tokens through', async () => {
+    mockFetchOnce(200, { content: [{ type: 'text', text: '[]' }], usage: { input_tokens: 1, output_tokens: 1 } });
+    await callClaude('k', 's', 'u', 5000);
+    const body = JSON.parse((vi.mocked(fetch).mock.calls[0] as [string, RequestInit])[1].body as string);
+    expect(body.max_tokens).toBe(5000);
   });
 
   it('returns joined text blocks and token usage', async () => {

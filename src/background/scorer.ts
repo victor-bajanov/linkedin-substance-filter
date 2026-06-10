@@ -40,7 +40,7 @@ export async function handleScoreRequest(req: ScoreRequest): Promise<ScoreRespon
   }
 
   try {
-    const reply = await callClaude(settings.apiKey, SYSTEM_PROMPT, buildUserPrompt(req.postText, misses));
+    const reply = await callClaude(settings.apiKey, SYSTEM_PROMPT, buildUserPrompt(req.postText, misses), Math.min(8000, 500 + misses.length * 100));
     recordSuccess();
     await addUsage(reply.inputTokens + reply.outputTokens);
     const fresh = parseScores(reply.text, misses.map((c) => c.id));
