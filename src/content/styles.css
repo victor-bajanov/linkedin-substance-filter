@@ -32,6 +32,31 @@
   user-select: none;
 }
 
+/* Icon badge: round at rest, expands to icon + label on hover. */
+.lsf-badge--icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 3px;
+  border-radius: 9px;
+}
+
+.lsf-badge--icon svg {
+  display: block;
+}
+
+.lsf-badge-label {
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: max-width 0.2s ease, margin 0.2s ease;
+}
+
+.lsf-badge--icon:hover .lsf-badge-label {
+  max-width: 140px;
+  margin: 0 3px;
+}
+
 .lsf-stub {
   display: block;
   font-size: 12px;
@@ -45,4 +70,10 @@
 
 .lsf-stub:hover {
   text-decoration: underline;
+}
+
+.lsf-stub svg {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 4px;
 }

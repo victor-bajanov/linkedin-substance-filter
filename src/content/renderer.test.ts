@@ -56,6 +56,54 @@ describe('applyResult', () => {
     expect(c.element.querySelector('.lsf-badge')).toBeNull();
   });
 
+  it('mark mode renders an icon badge with hover label and accessibility text', () => {
+    const c = comment();
+    applyResult(c, flagged, DEFAULT_SETTINGS);
+    const badge = c.element.querySelector('.lsf-badge')!;
+    expect(badge.classList.contains('lsf-badge--icon')).toBe(true);
+    expect(badge.querySelector('svg')).not.toBeNull();
+    expect(badge.querySelector('.lsf-badge-label')?.textContent).toBe('restates the post');
+    expect(badge.textContent).not.toContain('≈');
+    expect(badge.getAttribute('aria-label')).toBe('restates the post');
+  });
+
+  it('mark mode falls back to a text badge for categories without an icon', () => {
+    const c = comment();
+    const s: Settings = { ...DEFAULT_SETTINGS, flaggedCategories: ['anecdote'] };
+    applyResult(c, { id: 'c1', category: 'anecdote', score: 10 }, s);
+    const badge = c.element.querySelector('.lsf-badge')!;
+    expect(badge.classList.contains('lsf-badge--icon')).toBe(false);
+    expect(badge.querySelector('svg')).toBeNull();
+    expect(badge.textContent).toBe('≈ anecdote');
+  });
+
+  it('suppress stub shows the icon and carries the category in title/aria-label', () => {
+    const c = comment();
+    applyResult(c, flagged, { ...DEFAULT_SETTINGS, mode: 'suppress' });
+    const stub = document.querySelector<HTMLButtonElement>('.lsf-stub')!;
+    expect(stub.querySelector('svg')).not.toBeNull();
+    expect(stub.textContent).toContain('comment hidden — show');
+    expect(stub.textContent).not.toContain('restates the post');
+    expect(stub.title).toBe('restates the post');
+    expect(stub.getAttribute('aria-label')).toBe('restates the post comment hidden');
+  });
+
+  it('suppress stub falls back to full text for categories without an icon', () => {
+    const c = comment();
+    const s: Settings = { ...DEFAULT_SETTINGS, mode: 'suppress', flaggedCategories: ['anecdote'] };
+    applyResult(c, { id: 'c1', category: 'anecdote', score: 10 }, s);
+    const stub = document.querySelector<HTMLButtonElement>('.lsf-stub')!;
+    expect(stub.querySelector('svg')).toBeNull();
+    expect(stub.textContent).toBe('Low-substance comment hidden (anecdote) — show');
+  });
+
+  it('clearAll removes icon badges', () => {
+    const c = comment();
+    applyResult(c, flagged, DEFAULT_SETTINGS);
+    clearAll(document);
+    expect(document.querySelector('.lsf-badge')).toBeNull();
+  });
+
   it('clearAll restores vanilla DOM', () => {
     const c = comment();
     applyResult(c, flagged, { ...DEFAULT_SETTINGS, mode: 'suppress' });

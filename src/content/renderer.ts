@@ -1,5 +1,6 @@
 import { Category, ScoreResult, Settings } from '../shared/types';
 import { ExtractedComment } from './dom-adapter';
+import { CATEGORY_ICONS } from './icons';
 
 export const BADGE_LABELS: Partial<Record<Category, string>> = {
   restatement: 'restates the post',
@@ -19,6 +20,26 @@ function undecorate(el: HTMLElement): void {
   if (prev?.classList.contains('lsf-stub')) prev.remove();
 }
 
+function makeBadge(category: Category, label: string): HTMLSpanElement {
+  const badge = document.createElement('span');
+  badge.className = 'lsf-badge';
+  const icon = CATEGORY_ICONS[category];
+  if (icon) {
+    badge.classList.add('lsf-badge--icon');
+    badge.title = `${label} — flagged as low-substance. Click to toggle.`;
+    badge.setAttribute('aria-label', label);
+    badge.insertAdjacentHTML('beforeend', icon); // static string from icons.ts
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'lsf-badge-label';
+    labelSpan.textContent = label;
+    badge.append(labelSpan);
+  } else {
+    badge.textContent = `≈ ${label}`;
+    badge.title = 'Flagged as low-substance. Click to toggle.';
+  }
+  return badge;
+}
+
 export function applyResult(comment: ExtractedComment, result: ScoreResult, settings: Settings): void {
   const el = comment.element;
   undecorate(el);
@@ -27,10 +48,7 @@ export function applyResult(comment: ExtractedComment, result: ScoreResult, sett
   const label = BADGE_LABELS[result.category] ?? result.category;
   if (settings.mode === 'mark') {
     el.classList.add('lsf-dim', 'lsf-marked');
-    const badge = document.createElement('span');
-    badge.className = 'lsf-badge';
-    badge.textContent = `≈ ${label}`;
-    badge.title = 'Flagged as low-substance. Click to toggle.';
+    const badge = makeBadge(result.category, label);
     badge.addEventListener('click', () => el.classList.toggle('lsf-dim'));
     el.prepend(badge);
   } else {
@@ -38,7 +56,15 @@ export function applyResult(comment: ExtractedComment, result: ScoreResult, sett
     const stub = document.createElement('button');
     stub.className = 'lsf-stub';
     stub.type = 'button';
-    stub.textContent = `Low-substance comment hidden (${label}) — show`;
+    const icon = CATEGORY_ICONS[result.category];
+    if (icon) {
+      stub.title = label;
+      stub.setAttribute('aria-label', `${label} comment hidden`);
+      stub.insertAdjacentHTML('beforeend', icon); // static string from icons.ts
+      stub.append(' comment hidden — show');
+    } else {
+      stub.textContent = `Low-substance comment hidden (${label}) — show`;
+    }
     stub.addEventListener('click', () => {
       el.classList.remove('lsf-hidden');
       stub.remove();
