@@ -13,7 +13,7 @@ export function shouldFlag(result: ScoreResult, settings: Settings, author: stri
 }
 
 function undecorate(el: HTMLElement): void {
-  el.classList.remove('lsf-dim', 'lsf-hidden');
+  el.classList.remove('lsf-dim', 'lsf-hidden', 'lsf-marked');
   el.querySelector('.lsf-badge')?.remove();
   const prev = el.previousElementSibling;
   if (prev?.classList.contains('lsf-stub')) prev.remove();
@@ -26,7 +26,7 @@ export function applyResult(comment: ExtractedComment, result: ScoreResult, sett
 
   const label = BADGE_LABELS[result.category] ?? result.category;
   if (settings.mode === 'mark') {
-    el.classList.add('lsf-dim');
+    el.classList.add('lsf-dim', 'lsf-marked');
     const badge = document.createElement('span');
     badge.className = 'lsf-badge';
     badge.textContent = `≈ ${label}`;
@@ -49,7 +49,7 @@ export function applyResult(comment: ExtractedComment, result: ScoreResult, sett
 
 export function clearAll(root: ParentNode): void {
   root.querySelectorAll('.lsf-badge, .lsf-stub').forEach((n) => n.remove());
-  root.querySelectorAll('.lsf-dim, .lsf-hidden').forEach((n) => {
-    n.classList.remove('lsf-dim', 'lsf-hidden');
+  root.querySelectorAll('.lsf-dim, .lsf-hidden, .lsf-marked').forEach((n) => {
+    n.classList.remove('lsf-dim', 'lsf-hidden', 'lsf-marked');
   });
 }

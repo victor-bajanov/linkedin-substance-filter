@@ -32,6 +32,7 @@ export function installChromeMock(): void {
       },
     },
     runtime: {
+      id: 'test-extension',
       onMessage: { addListener(): void {} },
       sendMessage: async (): Promise<unknown> => undefined,
     },

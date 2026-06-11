@@ -37,6 +37,11 @@ All knowledge of LinkedIn's DOM lives in one place: the `SELECTORS` table in `sr
 
 Nothing else needs to change.
 
+## Known issues
+
+- **Console noise: `GET chrome-extension://invalid/ net::ERR_FAILED`.** LinkedIn's page code repeatedly fetches this canary URL; the failures only surface in DevTools when *any* extension has a content script injected (verified against a do-nothing one-line content script). It is not caused by, or fixable from, this extension, and the requests carry no data. Hide it with a `-invalid` console filter.
+- After reloading the extension at `chrome://extensions`, refresh open LinkedIn tabs. The orphaned content script goes dormant by design, but its decorations are frozen until refresh.
+
 ## Status
 
 Unit-tested and building; the live-site selector verification and end-to-end checklist (plan Task 16) require a logged-in LinkedIn session and a real API key. Personal-use tool; see `docs/design.md` §5 before considering any public distribution.
