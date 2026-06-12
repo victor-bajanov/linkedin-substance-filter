@@ -35,6 +35,7 @@ export interface Settings {
   allowlist: string[]; // author display names, case-insensitive match
   paused: boolean;
   dailyBudgetTokens: number; // input+output tokens per calendar day
+  collectCorrections: boolean; // gate for manual tagging & dataset collection
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -45,6 +46,7 @@ export const DEFAULT_SETTINGS: Settings = {
   allowlist: [],
   paused: false,
   dailyBudgetTokens: 500_000,
+  collectCorrections: false,
 };
 
 export interface ScoreRequest {
@@ -58,3 +60,15 @@ export type ScoreError = 'no-key' | 'budget' | 'circuit-open' | 'api-error';
 export type ScoreResponse =
   | { ok: true; results: ScoreResult[] }
   | { ok: false; error: ScoreError };
+
+export interface Correction {
+  id: string; // sha256Hex(postText + '\n' + commentText)
+  postText: string;
+  commentText: string;
+  parentText?: string; // reply context, when the comment is a reply
+  author: string;
+  urn: string; // LinkedIn comment URN, metadata only
+  original: ScoreResult | null; // model verdict when first corrected; null if none existed
+  corrected: Category | null; // null = "nothing" (not low-substance)
+  updatedAt: string; // ISO timestamp of the last manual action
+}

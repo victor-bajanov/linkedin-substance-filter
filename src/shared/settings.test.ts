@@ -30,4 +30,10 @@ describe('settings', () => {
     await saveSettings({ threshold: 90 });
     expect(seen).toBe(90);
   });
+
+  it('defaults collectCorrections to false and round-trips it', async () => {
+    expect((await loadSettings()).collectCorrections).toBe(false);
+    await saveSettings({ collectCorrections: true });
+    expect((await loadSettings()).collectCorrections).toBe(true);
+  });
 });
