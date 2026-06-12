@@ -45,6 +45,15 @@
 
     <div class="row"><input id="paused" type="checkbox" /> <span>Pause the extension</span></div>
 
+    <h2 style="font-size: 16px; margin-top: 28px">Data collection</h2>
+    <div class="row"><input id="collectCorrections" type="checkbox" /> <span>Enable manual tagging (collects a local corrections dataset)</span></div>
+    <div class="hint">Adds tag widgets to feed comments. Corrections are stored only in this browser.</div>
+    <div class="row"><span id="correctionCount"></span></div>
+    <div class="row">
+      <button id="exportCorrections" type="button">Export JSON</button>
+      <button id="clearCorrections" type="button">Clear dataset</button>
+    </div>
+
     <button id="save" type="button">Save</button><span id="status"></span>
 
     <script src="options.js"></script>

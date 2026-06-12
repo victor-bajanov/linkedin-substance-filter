@@ -13,17 +13,33 @@ export async function loadCorrections(): Promise<Record<string, Correction>> {
   return (stored[KEY] as Record<string, Correction> | undefined) ?? {};
 }
 
-export async function putCorrection(c: Correction): Promise<void> {
-  const all = await loadCorrections();
-  all[c.id] = c;
-  await chrome.storage.local.set({ [KEY]: all });
+// Mutations are read-modify-write over the whole map, so serialize them within
+// this JS context to keep concurrent picker actions from clobbering each other.
+// (Cross-context races — content script vs options page — remain possible but
+// need simultaneous writes from both pages to lose anything.)
+let writeLock: Promise<unknown> = Promise.resolve();
+
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const next = writeLock.then(fn);
+  writeLock = next.catch(() => undefined);
+  return next;
 }
 
-export async function removeCorrection(id: string): Promise<void> {
-  const all = await loadCorrections();
-  if (!(id in all)) return;
-  delete all[id];
-  await chrome.storage.local.set({ [KEY]: all });
+export function putCorrection(c: Correction): Promise<void> {
+  return serialized(async () => {
+    const all = await loadCorrections();
+    all[c.id] = c;
+    await chrome.storage.local.set({ [KEY]: all });
+  });
+}
+
+export function removeCorrection(id: string): Promise<void> {
+  return serialized(async () => {
+    const all = await loadCorrections();
+    if (!(id in all)) return;
+    delete all[id];
+    await chrome.storage.local.set({ [KEY]: all });
+  });
 }
 
 export async function clearCorrections(): Promise<void> {

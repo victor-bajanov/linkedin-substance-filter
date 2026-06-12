@@ -77,3 +77,81 @@
   vertical-align: -2px;
   margin-right: 4px;
 }
+
+.lsf-picker {
+  position: absolute;
+  z-index: 9999;
+  min-width: 180px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: #333;
+  background: #fff;
+  border: 1px solid #e0dfdc;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+.lsf-picker-row {
+  display: block;
+  width: 100%;
+  padding: 5px 12px;
+  font-size: 12px;
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.lsf-picker-row:hover {
+  background: #f3f2ef;
+}
+
+.lsf-picker-row--current {
+  font-weight: 600;
+}
+
+/* Hover-revealed tag affordance on undecorated comments. */
+.lsf-taggable {
+  position: relative;
+}
+
+.lsf-tagbtn {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  padding: 1px 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #5f5f5f;
+  background: rgba(243, 242, 239, 0.95);
+  border: 1px solid #e0dfdc;
+  border-radius: 8px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.lsf-taggable:hover > .lsf-tagbtn,
+.lsf-tagbtn:focus,
+.lsf-tagbtn--stub {
+  opacity: 1;
+}
+
+/* Next to a suppress-mode stub, the button participates in normal flow. */
+.lsf-tagbtn--stub {
+  position: static;
+  display: inline-block;
+  margin-left: 4px;
+}
+
+/* Blue dot marking a manually-assigned tag. */
+.lsf-badge--manual::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: #0a66c2;
+}

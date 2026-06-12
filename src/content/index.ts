@@ -1,8 +1,9 @@
 import { loadSettings, onSettingsChanged } from '../shared/settings';
-import { CommentInput, ScoreRequest, ScoreResponse, Settings } from '../shared/types';
+import { correctionId, loadCorrections, onCorrectionsChanged, putCorrection, removeCorrection } from '../shared/corrections';
+import { CommentInput, Correction, ScoreRequest, ScoreResponse, ScoreResult, Settings } from '../shared/types';
 import { BatchQueue } from './batch-queue';
 import { ExtractedComment, extractComments, extractPostText, findPosts, SELECTORS, sentinelOk } from './dom-adapter';
-import { applyResult, clearAll } from './renderer';
+import { applyResult, clearAll, CorrectionContext } from './renderer';
 import css from './styles.css';
 
 const PROCESSED_ATTR = 'lsfState'; // dataset flag: 'done' once sent for scoring
@@ -13,6 +14,12 @@ async function main(): Promise<void> {
   style.textContent = css;
   document.documentElement.appendChild(style);
   let settings: Settings = await loadSettings();
+  let corrections = await loadCorrections();
+  onCorrectionsChanged((c) => {
+    corrections = c;
+    // External changes (e.g. options-page Clear) re-render visible posts.
+    for (const post of findPosts(document)) queue.add(post);
+  });
 
   // Sentinel: if LinkedIn's markup changed, stay dormant rather than mis-render.
   setTimeout(() => {
@@ -23,11 +30,84 @@ async function main(): Promise<void> {
 
   // Relies on dataset.lsfKey stability: re-extracting the same element yields the same key.
   const byKey = new Map<string, ExtractedComment>();
+  // Last model verdict per comment key — feeds Correction.original and re-renders.
+  const resultByKey = new Map<string, ScoreResult>();
 
   // After a failed scoring request, back off instead of retrying on every
   // mutation — unbounded retries hammer the service worker (and flood the
   // network log with one failed wake-up per attempt).
   let lastFailureAt = 0;
+
+  async function hashOf(post: HTMLElement, c: ExtractedComment): Promise<string> {
+    if (!c.element.dataset.lsfHash) {
+      c.element.dataset.lsfHash = await correctionId(extractPostText(post), c.text);
+    }
+    return c.element.dataset.lsfHash;
+  }
+
+  function ctxFor(post: HTMLElement, c: ExtractedComment, hash: string): CorrectionContext {
+    return {
+      collect: settings.collectCorrections,
+      correction: corrections[hash] ?? null,
+      onTag: (category) => void tagComment(post, c, hash, category),
+      onRevert: () => void revertComment(post, c, hash),
+    };
+  }
+
+  function rerender(post: HTMLElement, c: ExtractedComment, hash: string): void {
+    applyResult(c, resultByKey.get(c.key) ?? null, settings, ctxFor(post, c, hash));
+  }
+
+  async function tagComment(
+    post: HTMLElement,
+    c: ExtractedComment,
+    hash: string,
+    category: Correction['corrected'],
+  ): Promise<void> {
+    const existing = corrections[hash];
+    const correction: Correction = {
+      id: hash,
+      postText: extractPostText(post),
+      commentText: c.text,
+      parentText: c.parentText,
+      author: c.author,
+      urn: c.key,
+      // First manual action captures the model verdict; retags keep it.
+      original: existing ? existing.original : (resultByKey.get(c.key) ?? null),
+      corrected: category,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await putCorrection(correction);
+    } catch (err) {
+      console.warn('[lsf] failed to store correction', err);
+      return;
+    }
+    corrections[hash] = correction;
+    rerender(post, c, hash);
+  }
+
+  async function revertComment(post: HTMLElement, c: ExtractedComment, hash: string): Promise<void> {
+    try {
+      await removeCorrection(hash);
+    } catch (err) {
+      console.warn('[lsf] failed to remove correction', err);
+      return;
+    }
+    delete corrections[hash];
+    rerender(post, c, hash);
+  }
+
+  // Collection-mode pass: corrections override, undecorated comments get the
+  // hover tag button. Idempotent; safe to run on every queue tick.
+  async function decorateCorrections(post: HTMLElement): Promise<void> {
+    if (!settings.collectCorrections || settings.paused) return;
+    for (const c of extractComments(post)) {
+      if (!c.text) continue;
+      byKey.set(c.key, c);
+      rerender(post, c, await hashOf(post, c));
+    }
+  }
 
   async function scorePost(post: HTMLElement): Promise<void> {
     // chrome.runtime.id disappears when the extension is reloaded and this
@@ -72,10 +152,15 @@ async function main(): Promise<void> {
       res.results.map((r) => `${r.category}:${r.score}`).join(', '),
     );
     for (const r of res.results) {
+      resultByKey.set(r.id, r);
       const c = byKey.get(r.id);
       if (c && c.element.isConnected) {
         try {
-          applyResult(c, r, settings);
+          if (settings.collectCorrections) {
+            applyResult(c, r, settings, ctxFor(post, c, await hashOf(post, c)));
+          } else {
+            applyResult(c, r, settings);
+          }
         } catch (err) {
           console.warn('[lsf] failed to decorate a comment; leaving it untouched', err);
         }
@@ -84,7 +169,10 @@ async function main(): Promise<void> {
   }
 
   const queue = new BatchQueue<HTMLElement>(700, (posts) => {
-    for (const post of new Set(posts)) void scorePost(post);
+    for (const post of new Set(posts)) {
+      void scorePost(post);
+      void decorateCorrections(post);
+    }
   });
 
   onSettingsChanged((s) => {
@@ -99,7 +187,8 @@ async function main(): Promise<void> {
       prev.mode !== s.mode ||
       prev.threshold !== s.threshold ||
       prev.flaggedCategories.join() !== s.flaggedCategories.join() ||
-      prev.allowlist.join() !== s.allowlist.join();
+      prev.allowlist.join() !== s.allowlist.join() ||
+      prev.collectCorrections !== s.collectCorrections;
     if (renderingChanged) {
       // Re-render from scratch: clear decoration and processed flags, then
       // re-queue visible posts (cached scores make this nearly free).

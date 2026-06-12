@@ -64,6 +64,11 @@ describe('corrections store', () => {
     expect(Object.keys(await loadCorrections())).toEqual(['id2']);
   });
 
+  it('concurrent writes are serialized — neither is lost', async () => {
+    await Promise.all([putCorrection(make('id1')), putCorrection(make('id2'))]);
+    expect(Object.keys(await loadCorrections()).sort()).toEqual(['id1', 'id2']);
+  });
+
   it('clearCorrections wipes the store', async () => {
     await putCorrection(make('id1'));
     await clearCorrections();

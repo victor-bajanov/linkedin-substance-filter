@@ -1,3 +1,4 @@
+import { clearCorrections, exportCorrections, loadCorrections } from '../shared/corrections';
 import { loadSettings, saveSettings } from '../shared/settings';
 import { Category, Settings } from '../shared/types';
 
@@ -16,6 +17,15 @@ export async function initOptionsPage(): Promise<void> {
   (document.getElementById('allowlist') as HTMLTextAreaElement).value = s.allowlist.join('\n');
   input('dailyBudgetTokens').value = String(s.dailyBudgetTokens);
   input('paused').checked = s.paused;
+  input('collectCorrections').checked = s.collectCorrections;
+  await refreshCorrectionCount();
+  document.getElementById('exportCorrections')!.addEventListener('click', () => {
+    void downloadExport();
+  });
+  document.getElementById('clearCorrections')!.addEventListener('click', () => {
+    if (!confirm('Delete all stored corrections? This cannot be undone.')) return;
+    void clearCorrections().then(refreshCorrectionCount);
+  });
 
   document.getElementById('save')!.addEventListener('click', () => {
     void saveSettings(readForm()).then(() => {
@@ -38,7 +48,31 @@ export function readForm(): Partial<Settings> {
       .filter(Boolean),
     dailyBudgetTokens: Math.max(0, Number(input('dailyBudgetTokens').value) || 0),
     paused: input('paused').checked,
+    collectCorrections: input('collectCorrections').checked,
   };
+}
+
+export async function refreshCorrectionCount(): Promise<void> {
+  const n = Object.keys(await loadCorrections()).length;
+  document.getElementById('correctionCount')!.textContent = `${n} corrections stored`;
+}
+
+export async function buildExportFile(): Promise<{ filename: string; json: string }> {
+  const data = await exportCorrections();
+  return {
+    filename: `lsf-corrections-${data.exportedAt.slice(0, 10)}.json`,
+    json: JSON.stringify(data, null, 2),
+  };
+}
+
+async function downloadExport(): Promise<void> {
+  const { filename, json } = await buildExportFile();
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 if (typeof document !== 'undefined' && document.getElementById('save')) {
