@@ -7,7 +7,8 @@
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "harness": "tsx harness/run.ts"
+    "harness": "tsx harness/run.ts",
+    "eval": "tsx harness/eval-corrections.ts"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.270",
